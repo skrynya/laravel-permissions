@@ -70,6 +70,69 @@ final class ItemController
 
 Налаштовуй директорії з довіреним кодом, що автозавантажується Composer. Відсутні директорії пропускаються; наявні шляхи, які не є директоріями, відхиляються. Сканер не створює контролери та не підключає довільні файли за межами налаштованого автозавантаження. Невалідний атрибут або відсутній явно налаштований клас зупиняє синхронізацію до запису в БД.
 
+### Джерела дозволів з інших пакетів
+
+Застосунок або пакет може реалізувати контракт `PermissionSource`, щоб збирати визначення прав із довірених метаданих без дублювання PHP-атрибутів.
+
+```php
+use Skrynya\Laravel\Permissions\Attributes\Permission;
+use Skrynya\Laravel\Permissions\Contracts\PermissionSource;
+use Skrynya\Laravel\Permissions\Enums\PermissionScope;
+
+final class InventoryPermissionSource implements PermissionSource
+{
+    public function permissions(): iterable
+    {
+        yield new Permission('inventory.recount', PermissionScope::Organization);
+    }
+}
+```
+
+Зареєструйте клас у списку `permissions.discovery.sources` або позначте його в сервіс-провайдері:
+
+```php
+$this->app->tag(InventoryPermissionSource::class, PermissionSource::class);
+```
+
+Контейнер створює джерела лише під час discovery. Їхні визначення об'єднуються з атрибутами та дедуплікуються за scope, guard і назвою. До запису в БД усі елементи мають бути валідними об'єктами `Permission`. Джерело лише повертає визначення прав і не повинно саме записувати дані або надавати доступ.
+
+## Пошук назв дозволів і кешування каталогу
+
+Використовуй фасад пакета із доменом та дією замість повторення повної назви дозволу:
+
+```php
+use Skrynya\Laravel\Permissions\Enums\PermissionScope;
+use Skrynya\Laravel\Permissions\Facades\Permissions;
+
+Permissions::name('items', 'view'); // items.view (guard web, будь-який знайдений scope)
+Permissions::name('items', 'view', PermissionScope::Organization);
+Permissions::name('items', 'update', PermissionScope::Organization, 'api');
+```
+
+Повертаються лише назви, знайдені в атрибутах або зареєстрованих джерелах. Невідома комбінація викликає `InvalidPermissionException`. Необов'язковий scope обмежує пошук; guard за замовчуванням — `web`. Це пошук визначення, а не перевірка доступу. Політики Laravel і перевірки наданих прав залишаються окремими. Аргументи PHP-атрибутів та константи класів вимагають константних виразів, тому для оголошення використовуй рядки або константи застосунку. Джерела дозволів не повинні викликати фасад під час побудови власних визначень.
+
+Каталог завантажується один раз на запит або завдання. Щоб не сканувати вихідні файли у наступних запитах, увімкни постійний Laravel-кеш (наприклад, Redis або file):
+
+```php
+'catalog_cache' => [
+    'enabled' => true,
+    'store' => 'redis', // null — налаштоване сховище за замовчуванням
+    'key' => 'skrynya:permissions:catalog:v1',
+    'ttl' => 900, // секунд
+],
+```
+
+Кешуються лише метадані визначень (name, scope, guard), а не ролі, права користувачів чи їх призначення. Синхронізація завжди виконує свіжий discovery і оновлює кеш після успішного запису. Помилки читання кешу не блокують discovery; помилка запису кешу не скасовує успішну синхронізацію. Використовуй окремий ключ або префікс для кожного застосунку зі спільним кешем.
+
+Після розгортання змінених визначень перебудуй або очисть каталог:
+
+```bash
+php artisan permissions:cache
+php artisan permissions:clear
+```
+
+Перша команда наповнює кеш довіреними визначеннями, друга очищає лише ключ каталогу. Обидві команди не надають доступ і не записують у таблиці дозволів.
+
 ## Сховища та організації
 
 ```php

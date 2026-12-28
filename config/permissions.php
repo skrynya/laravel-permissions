@@ -6,9 +6,17 @@ return [
     'discovery' => [
         // Trusted, Composer-autoloadable classes or PSR-4 namespace/directory pairs.
         'classes' => [],
+        'sources' => [], // Trusted classes implementing PermissionSource.
         'paths' => [
             'App\\Http\\Controllers' => app_path('Http/Controllers'),
         ],
+    ],
+    // Definition metadata only, not authorization decisions or grants.
+    'catalog_cache' => [
+        'enabled' => false,
+        'store' => null, // Uses the application cache store by default.
+        'key' => 'skrynya:permissions:catalog:v1',
+        'ttl' => 900, // Seconds.
     ],
     'store' => DatabasePermissionStore::class,
     'connection' => null,

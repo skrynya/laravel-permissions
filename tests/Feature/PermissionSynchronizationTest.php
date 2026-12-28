@@ -6,6 +6,8 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Skrynya\Laravel\Permissions\Attributes\Permission;
+use Skrynya\Laravel\Permissions\Contracts\PermissionSource;
 use Skrynya\Laravel\Permissions\Discovery\PermissionDiscovery;
 use Skrynya\Laravel\Permissions\Exceptions\InvalidPermissionException;
 use Skrynya\Laravel\Permissions\Exceptions\PermissionConfigurationException;
@@ -13,6 +15,7 @@ use Skrynya\Laravel\Permissions\Exceptions\PermissionSynchronizationException;
 use Skrynya\Laravel\Permissions\Jobs\SyncPermissionsJob;
 use Skrynya\Laravel\Permissions\Services\PermissionSynchronizer;
 use Tests\Fixtures\Controllers\ItemController;
+use Tests\Fixtures\ExamplePermissionSource;
 use Tests\Fixtures\InvalidController;
 use Tests\Fixtures\SequenceGenerator;
 
@@ -162,4 +165,39 @@ it('skips missing discovery directories without losing configured classes', func
 it('rejects a discovery path that is an existing file', function () {
     config(['permissions.discovery.paths' => ['Tests\\Fixtures' => __FILE__]]);
     expect(fn () => app(PermissionDiscovery::class)->discover())->toThrow(PermissionConfigurationException::class);
+});
+
+it('merges configurable and container-tagged permission sources with attributes by scope and guard', function () {
+    config([
+        'permissions.discovery.classes' => [ItemController::class],
+        'permissions.discovery.sources' => [ExamplePermissionSource::class],
+    ]);
+    app()->tag(ExamplePermissionSource::class, PermissionSource::class);
+
+    $definitions = app(PermissionDiscovery::class)->discover();
+    expect($definitions)->toHaveCount(6);
+    expect(app(PermissionSynchronizer::class)->sync())->toBe(6)
+        ->and(app(PermissionSynchronizer::class)->sync())->toBe(0);
+    $this->assertDatabaseHas('permissions', ['name' => 'tasks.execute', 'guard_name' => 'web']);
+    $this->assertDatabaseHas('organization_permissions', ['name' => 'tasks.execute', 'guard_name' => 'api']);
+});
+
+it('rejects invalid configured sources and invalid returned definitions before any writes', function () {
+    config(['permissions.discovery.classes' => [ItemController::class], 'permissions.discovery.sources' => [stdClass::class]]);
+    expect(fn () => app(PermissionSynchronizer::class)->sync())->toThrow(PermissionConfigurationException::class);
+    $this->assertDatabaseCount('permissions', 0);
+
+    config(['permissions.discovery.sources' => []]);
+    app()->instance('invalid.permission.source', new class implements PermissionSource
+    {
+        public function permissions(): iterable
+        {
+            yield new Permission('valid.but.not.persisted');
+            yield 'not a permission';
+        }
+    });
+    app()->tag('invalid.permission.source', PermissionSource::class);
+    expect(fn () => app(PermissionSynchronizer::class)->sync())->toThrow(PermissionConfigurationException::class);
+    $this->assertDatabaseCount('permissions', 0);
+    $this->assertDatabaseCount('organization_permissions', 0);
 });

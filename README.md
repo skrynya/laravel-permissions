@@ -73,6 +73,69 @@ By default, discovery looks in `app/Http/Controllers` if present. Configure expl
 
 Configure directories containing trusted Composer-autoloadable code. Missing directories are skipped; existing paths that are not directories are rejected. The scanner does not instantiate controllers or require arbitrary files outside its configured autoload mapping. An invalid discovered attribute or missing explicitly configured class stops synchronization before writes.
 
+### Permission sources from external packages
+
+A package or application can implement the `PermissionSource` contract to discover permission definitions from its own trusted metadata, without duplicating PHP permission attributes.
+
+```php
+use Skrynya\Laravel\Permissions\Attributes\Permission;
+use Skrynya\Laravel\Permissions\Contracts\PermissionSource;
+use Skrynya\Laravel\Permissions\Enums\PermissionScope;
+
+final class InventoryPermissionSource implements PermissionSource
+{
+    public function permissions(): iterable
+    {
+        yield new Permission('inventory.recount', PermissionScope::Organization);
+    }
+}
+```
+
+Register a source in `permissions.discovery.sources` (a list of class names) or tag it from the contributing service provider:
+
+```php
+$this->app->tag(InventoryPermissionSource::class, PermissionSource::class);
+```
+
+The container resolves registered sources only during discovery. Their definitions are merged with discovered attributes and deduplicated by scope, guard and name. All definitions must be valid `Permission` objects before the store writes anything. Sources must return definitions only; they must not grant permissions or modify the database themselves.
+
+## Resolve permission names and cache definitions
+
+Use the package facade with a domain and action instead of repeating a complete permission name:
+
+```php
+use Skrynya\Laravel\Permissions\Enums\PermissionScope;
+use Skrynya\Laravel\Permissions\Facades\Permissions;
+
+Permissions::name('items', 'view'); // items.view (web guard, either discovered scope)
+Permissions::name('items', 'view', PermissionScope::Organization);
+Permissions::name('items', 'update', PermissionScope::Organization, 'api');
+```
+
+Only names discovered from attributes or registered permission sources are returned. Unknown combinations throw `InvalidPermissionException`. The optional scope restricts the lookup; the default guard is `web`. This is a definition lookup, not an authorization check. Keep Laravel policy or permission-grant checks separate. PHP attribute arguments and class constants still require constant expressions, so declare their names as strings or application constants, rather than calling the facade. Permission sources must not call the facade while contributing their own definitions.
+
+The catalog is loaded once per request or job. To avoid scanning trusted source files in subsequent requests, opt in to a persistent Laravel cache store (for example Redis or file):
+
+```php
+'catalog_cache' => [
+    'enabled' => true,
+    'store' => 'redis', // null uses the default configured cache store
+    'key' => 'skrynya:permissions:catalog:v1',
+    'ttl' => 900, // seconds
+],
+```
+
+Only definition metadata (name, scope, guard) is cached. User permissions, roles, and grants are never cached by this feature. Synchronization always performs fresh discovery and refreshes the catalog after a successful store operation. Cache errors during ordinary lookup fall back to discovery; a cache write error does not undo successful synchronization. Use a distinct key or cache prefix for each application sharing a cache store.
+
+After deploying updated permission definitions, rebuild or clear the catalog explicitly:
+
+```bash
+php artisan permissions:cache
+php artisan permissions:clear
+```
+
+The first command repopulates the configured cache from trusted definitions; the second clears only the catalog key. Neither command grants permissions or writes permission tables.
+
 ## Storage and organization scope
 
 ```php
